@@ -120,7 +120,7 @@ Before flashing, the XIAO nRF52840 must be in **bootloader mode**:
 3. The onboard LED will pulse **green** — this means bootloader mode is active
 4. A new drive called **`XIAO-SENSE`** or **`NRF52BOOT`** will appear in your File Explorer
 
-https://github.com/user-attachments/assets/714162c7-e1c0-4687-ad50-88b885253da8
+![Deskripsi Gambar](image/rst.png)
 
 > ⚠️ If the drive does not appear, try double-pressing faster or slower.
 
