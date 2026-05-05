@@ -50,7 +50,7 @@ This firmware enables the Seeed XIAO nRF52840 to act as a BLE peripheral. When t
 |---|---|
 | Button Input | `D0` / `P0.02` \| `D1` / `P0.03` \| `D2` / `P0.28` (default) |
 | Status LED | Onboard RGB LED |
-
+ 
 ---
 
 ## 💻 Software Requirements
@@ -147,7 +147,7 @@ Connect the XIAO nRF52840 via USB-C or battery. The device will start advertisin
 ### Step 2 — Connect via BLE
 1. Open **nRF Connect for Mobile** on your smartphone
 2. Tap **Scan** to discover nearby devices
-3. Find **`NRF_SEND_BTN`** in the list and tap **Connect**
+3. Find **`SRS_XXXX`** in the list and tap **Connect**
 
 ### Step 3 — Enable Notifications
 1. After connecting, navigate to the **BLE Service**
