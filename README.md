@@ -48,9 +48,9 @@ This firmware enables the Seeed XIAO nRF52840 to act as a BLE peripheral. When t
 
 | Function | Pin |
 |---|---|
-| Button Input | `D0` / `P0.02` | `D1` / `P0.03` | `D2` / `P0.28` (default) |
+| Button Input | `D0` / `P0.02` \| `D1` / `P0.03` \| `D2` / `P0.28` (default) |
 | Status LED | Onboard RGB LED |
-
+ 
 ---
 
 ## 💻 Software Requirements
