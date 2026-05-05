@@ -48,7 +48,7 @@ This firmware enables the Seeed XIAO nRF52840 to act as a BLE peripheral. When t
 
 | Function | Pin |
 |---|---|
-| Button Input | `D1` / `P0.02` (default) |
+| Button Input | `D0` / `P0.02` \| `D1` / `P0.03` \| `D2` / `P0.28` (default) |
 | Status LED | Onboard RGB LED |
 
 ---
@@ -83,8 +83,8 @@ NRF_SEND_BTN/
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/electronicHUB26/NRF_Send_Button_BT.git
-cd NRF_Send_Button_BT
+git clone https://github.com/your-username/NRF_SEND_BTN.git
+cd NRF_SEND_BTN
 ```
 
 ### 2. Open in VS Code
@@ -112,13 +112,30 @@ west build -b xiao_ble
 
 ### 4. Flash to Device
 
-Connect your XIAO nRF52840 via USB-C, then:
+#### Step 1 — Enter Bootloader Mode
+Before flashing, the XIAO nRF52840 must be in **bootloader mode**:
+
+1. Connect the board to your PC via **USB-C**
+2. **Double-press** the small **RESET button** on the board quickly
+3. The onboard LED will pulse **green** — this means bootloader mode is active
+4. A new drive called **`XIAO-SENSE`** or **`NRF52BOOT`** will appear in your File Explorer
+
+> ⚠️ If the drive does not appear, try double-pressing faster or slower.
+
+#### Step 2 — Build the Firmware
+In the **nRF Connect for VS Code** panel:
+1. Click **"Build"** and wait until the build completes successfully
+2. Make sure there are no errors in the terminal output
+
+#### Step 3 — Flash the Firmware
+After build is successful, click **"Flash"** in the nRF Connect panel,  
+or run in terminal:
 
 ```bash
 west flash
 ```
 
-Or use the **Flash** button in the nRF Connect VS Code panel.
+The board will automatically reboot and run the new firmware after flashing.
 
 ---
 
