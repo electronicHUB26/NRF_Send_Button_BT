@@ -1,0 +1,40 @@
+/*
+ * File: xiao_ble.overlay
+ * Letakkan di root folder project (sejajar dengan prj.conf)
+ *
+ * Pin mapping XIAO nRF52840:
+ *   D0 = P0.02   D1 = P0.03   D2 = P0.28
+ *   D3 = P0.29   D4 = P0.04   D5 = P0.05
+ *   D6 = P1.11   D7 = P1.12   D8 = P1.13
+ *   D9 = P1.14   D10 = P1.15
+ *
+ * Sesuaikan pin di bawah dengan wiring tombol Anda!
+ * Contoh ini: Tombol 1=D0, Tombol 2=D1, Tombol 3=D2
+ * Tombol dihubungkan antara PIN dan GND (aktif LOW, pull-up internal)
+ */
+/ {
+    buttons {
+        compatible = "gpio-keys";
+
+        sw0: button_0 {
+            label = "Tombol 1";
+            gpios = <&gpio0 2 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+        };
+
+        sw1: button_1 {
+            label = "Tombol 2";
+            gpios = <&gpio0 3 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+        };
+
+        sw2: button_2 {
+            label = "Tombol 3";
+            gpios = <&gpio0 28 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+        };
+    };
+
+    aliases {
+        sw0 = &sw0;
+        sw1 = &sw1;
+        sw2 = &sw2;
+    };
+};

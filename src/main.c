@@ -1,6 +1,447 @@
-#include <zephyr/kernel.h>
+/*
+ * BLE Button Remote - XIAO nRF52840
+ * Fitur:
+ *   - 3 tombol dengan BLE Notification ke HP
+ *   - Nama device unik otomatis dari MAC address (SRS_XXXX)
+ *   - Service UUID di scan response untuk filter di Flutter
+ *   - Auto sleep (System Off) setelah IDLE_TIMEOUT_SEC tidak ada aktivitas
+ *   - Wake up via GPIO sense dari tombol mana saja
+ *   - Connection interval panjang untuk hemat baterai
+ */
 
+#include <zephyr/kernel.h>
+#include <zephyr/bluetooth/bluetooth.h>
+#include <zephyr/bluetooth/hci.h>
+#include <zephyr/bluetooth/conn.h>
+#include <zephyr/bluetooth/uuid.h>
+#include <zephyr/bluetooth/gatt.h>
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/sys/poweroff.h>
+#include <zephyr/logging/log.h>
+#include <hal/nrf_gpio.h>
+
+LOG_MODULE_REGISTER(ble_btn, LOG_LEVEL_INF);
+
+/* ============================================================
+ * KONFIGURASI
+ * ============================================================ */
+#define IDLE_TIMEOUT_SEC    300  /* System Off setelah 5 menit idle */
+#define ADV_TIMEOUT_SEC      30  /* Stop advertising jika tidak ada yang connect */
+#define DEBOUNCE_MS          50  /* Debounce tombol */
+
+/* ============================================================
+ * BLE UUID
+ * Service  : 12345678-1234-5678-1234-56789abcdef0
+ * Button   : 12345678-1234-5678-1234-56789abcdef1
+ * Battery  : 12345678-1234-5678-1234-56789abcdef2
+ * ============================================================ */
+#define BT_UUID_BTN_SERVICE \
+    BT_UUID_DECLARE_128(BT_UUID_128_ENCODE(0x12345678, 0x1234, 0x5678, 0x1234, 0x56789abcdef0))
+#define BT_UUID_BTN_CHAR \
+    BT_UUID_DECLARE_128(BT_UUID_128_ENCODE(0x12345678, 0x1234, 0x5678, 0x1234, 0x56789abcdef1))
+#define BT_UUID_BATT_CHAR \
+    BT_UUID_DECLARE_128(BT_UUID_128_ENCODE(0x12345678, 0x1234, 0x5678, 0x1234, 0x56789abcdef2))
+
+/* ============================================================
+ * DEVICE NAME - dibuat dinamis dari MAC address
+ * Format: SRS_XXXX (4 digit terakhir MAC)
+ * Contoh: SRS_A1B2, SRS_C3D4
+ * ============================================================ */
+static char device_name[12]; /* "SRS_XXXX" + null terminator */
+
+/* ============================================================
+ * ADVERTISING DATA
+ * ad_data  : data utama (flags + nama device)
+ * sd_data  : scan response (Service UUID untuk filter Flutter)
+ * ============================================================ */
+
+/* Service UUID dalam format little-endian untuk advertising */
+#define BTN_SERVICE_UUID_ADV                              \
+    0xf0, 0xde, 0xbc, 0x9a, 0x78, 0x56, 0x34, 0x12,    \
+    0x78, 0x56, 0x34, 0x12, 0x78, 0x56, 0x34, 0x12
+
+static struct bt_data ad_data[2]; /* diisi dinamis setelah nama diketahui */
+
+static const struct bt_data sd_data[] = {
+    /* Service UUID di scan response agar Flutter bisa filter */
+    BT_DATA_BYTES(BT_DATA_UUID128_ALL, BTN_SERVICE_UUID_ADV),
+};
+
+/* ============================================================
+ * GPIO - TOMBOL
+ * XIAO nRF52840: D0=P0.02, D1=P0.03, D2=P0.28
+ * Sesuaikan dengan wiring hardware Anda
+ * ============================================================ */
+static const struct gpio_dt_spec btn1 = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
+static const struct gpio_dt_spec btn2 = GPIO_DT_SPEC_GET(DT_ALIAS(sw1), gpios);
+static const struct gpio_dt_spec btn3 = GPIO_DT_SPEC_GET(DT_ALIAS(sw2), gpios);
+
+static struct gpio_callback btn1_cb, btn2_cb, btn3_cb;
+
+/* ============================================================
+ * STATE
+ * ============================================================ */
+static struct bt_conn *current_conn = NULL;
+static bool notify_enabled = false;
+static uint8_t btn_value = 0x00;
+static uint8_t batt_level = 100;
+
+static struct k_work_delayable idle_work;
+static struct k_work_delayable adv_timeout_work;
+
+/* ============================================================
+ * FORWARD DECLARATIONS
+ * ============================================================ */
+static void reset_idle_timer(void);
+static void idle_timeout_handler(struct k_work *work);
+static void adv_timeout_handler(struct k_work *work);
+static void enter_system_off(void);
+
+/* ============================================================
+ * GATT CALLBACKS
+ * ============================================================ */
+static void btn_ccc_changed(const struct bt_gatt_attr *attr, uint16_t value)
+{
+    notify_enabled = (value == BT_GATT_CCC_NOTIFY);
+    LOG_INF("Button notification: %s", notify_enabled ? "ENABLED" : "DISABLED");
+}
+
+static ssize_t read_batt(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+                         void *buf, uint16_t len, uint16_t offset)
+{
+    return bt_gatt_attr_read(conn, attr, buf, len, offset,
+                             &batt_level, sizeof(batt_level));
+}
+
+/* ============================================================
+ * GATT SERVICE DEFINITION
+ * ============================================================ */
+BT_GATT_SERVICE_DEFINE(btn_svc,
+    BT_GATT_PRIMARY_SERVICE(BT_UUID_BTN_SERVICE),
+    BT_GATT_CHARACTERISTIC(BT_UUID_BTN_CHAR,
+                           BT_GATT_CHRC_NOTIFY,
+                           BT_GATT_PERM_NONE,
+                           NULL, NULL, &btn_value),
+    BT_GATT_CCC(btn_ccc_changed, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
+    BT_GATT_CHARACTERISTIC(BT_UUID_BATT_CHAR,
+                           BT_GATT_CHRC_READ,
+                           BT_GATT_PERM_READ,
+                           read_batt, NULL, &batt_level),
+);
+
+/* ============================================================
+ * KIRIM NOTIFIKASI TOMBOL
+ * ============================================================ */
+static void send_button_notify(uint8_t btn_id)
+{
+    if (!current_conn || !notify_enabled) {
+        LOG_WRN("Not Connected or Notify Disabled");
+        return;
+    }
+    btn_value = btn_id;
+    int err = bt_gatt_notify(current_conn, &btn_svc.attrs[1],
+                             &btn_value, sizeof(btn_value));
+    if (err) {
+        LOG_ERR("Notify gagal (err %d)", err);
+    } else {
+        LOG_INF("Tombol %d dikirim ke HP", btn_id);
+    }
+}
+
+/* ============================================================
+ * IDLE TIMER
+ * ============================================================ */
+static void reset_idle_timer(void)
+{
+    k_work_reschedule(&idle_work, K_SECONDS(IDLE_TIMEOUT_SEC));
+}
+
+/* ============================================================
+ * MASUK SYSTEM OFF - dipanggil dari dua tempat
+ * ============================================================ */
+static void enter_system_off(void)
+{
+    LOG_INF("Masuk System Off...");
+    LOG_INF("Tekan tombol untuk wake up.");
+    k_sleep(K_MSEC(100));
+
+    /* Konfigurasi GPIO sense untuk wake-up dari System Off */
+    nrf_gpio_cfg_sense_input(NRF_GPIO_PIN_MAP(0, 2),   /* D0 - Tombol 1 */
+                             NRF_GPIO_PIN_PULLUP,
+                             NRF_GPIO_PIN_SENSE_LOW);
+    nrf_gpio_cfg_sense_input(NRF_GPIO_PIN_MAP(0, 3),   /* D1 - Tombol 2 */
+                             NRF_GPIO_PIN_PULLUP,
+                             NRF_GPIO_PIN_SENSE_LOW);
+    nrf_gpio_cfg_sense_input(NRF_GPIO_PIN_MAP(0, 28),  /* D2 - Tombol 3 */
+                             NRF_GPIO_PIN_PULLUP,
+                             NRF_GPIO_PIN_SENSE_LOW);
+
+    sys_poweroff();
+}
+
+/* ============================================================
+ * IDLE TIMEOUT → SYSTEM OFF
+ * ============================================================ */
+static void idle_timeout_handler(struct k_work *work)
+{
+    LOG_INF("Idle timeout %d detik!", IDLE_TIMEOUT_SEC);
+
+    if (current_conn) {
+        bt_conn_disconnect(current_conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        k_sleep(K_MSEC(200));
+    }
+
+    bt_le_adv_stop();
+    k_sleep(K_MSEC(100));
+
+    enter_system_off();
+}
+
+/* ============================================================
+ * ADV TIMEOUT → SYSTEM OFF jika tidak ada yang connect
+ * ============================================================ */
+static void adv_timeout_handler(struct k_work *work)
+{
+    if (current_conn == NULL) {
+        LOG_INF("Tidak ada yang connect dalam %ds.", ADV_TIMEOUT_SEC);
+        bt_le_adv_stop();
+        k_sleep(K_MSEC(100));
+        enter_system_off();
+    }
+}
+
+/* ============================================================
+ * BUTTON INTERRUPT HANDLERS
+ * ============================================================ */
+static int64_t last_press_time = 0;
+
+static bool debounce_check(void)
+{
+    int64_t now = k_uptime_get();
+    if ((now - last_press_time) < DEBOUNCE_MS) {
+        return false;
+    }
+    last_press_time = now;
+    return true;
+}
+
+static void btn1_handler(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
+{
+    if (!debounce_check()) return;
+    LOG_INF("Tombol 1 ditekan");
+    reset_idle_timer();
+    send_button_notify(0x01);
+}
+
+static void btn2_handler(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
+{
+    if (!debounce_check()) return;
+    LOG_INF("Tombol 2 ditekan");
+    reset_idle_timer();
+    send_button_notify(0x02);
+}
+
+static void btn3_handler(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
+{
+    if (!debounce_check()) return;
+    LOG_INF("Tombol 3 ditekan");
+    reset_idle_timer();
+    send_button_notify(0x03);
+}
+
+/* ============================================================
+ * INISIALISASI TOMBOL
+ * ============================================================ */
+static int init_buttons(void)
+{
+    if (!gpio_is_ready_dt(&btn1)) { LOG_ERR("BTN1 tidak siap"); return -1; }
+    gpio_pin_configure_dt(&btn1, GPIO_INPUT | GPIO_PULL_UP);
+    gpio_pin_interrupt_configure_dt(&btn1, GPIO_INT_EDGE_TO_ACTIVE);
+    gpio_init_callback(&btn1_cb, btn1_handler, BIT(btn1.pin));
+    gpio_add_callback(btn1.port, &btn1_cb);
+
+    if (!gpio_is_ready_dt(&btn2)) { LOG_ERR("BTN2 tidak siap"); return -1; }
+    gpio_pin_configure_dt(&btn2, GPIO_INPUT | GPIO_PULL_UP);
+    gpio_pin_interrupt_configure_dt(&btn2, GPIO_INT_EDGE_TO_ACTIVE);
+    gpio_init_callback(&btn2_cb, btn2_handler, BIT(btn2.pin));
+    gpio_add_callback(btn2.port, &btn2_cb);
+
+    if (!gpio_is_ready_dt(&btn3)) { LOG_ERR("BTN3 tidak siap"); return -1; }
+    gpio_pin_configure_dt(&btn3, GPIO_INPUT | GPIO_PULL_UP);
+    gpio_pin_interrupt_configure_dt(&btn3, GPIO_INT_EDGE_TO_ACTIVE);
+    gpio_init_callback(&btn3_cb, btn3_handler, BIT(btn3.pin));
+    gpio_add_callback(btn3.port, &btn3_cb);
+
+    LOG_INF("3 tombol siap");
+    return 0;
+}
+
+/* ============================================================
+ * SET NAMA UNIK DARI MAC ADDRESS
+ * Format: SRS_XXXX (4 digit hex terakhir MAC)
+ * Contoh: SRS_A1B2
+ * ============================================================ */
+static void set_unique_device_name(void)
+{
+    bt_addr_le_t addr;
+    size_t count = 1;
+
+    bt_id_get(&addr, &count);
+
+    snprintf(device_name, sizeof(device_name),
+             "SRS_%02X%02X",
+             addr.a.val[1],
+             addr.a.val[0]);
+
+    bt_set_name(device_name);
+    LOG_INF("Device name: %s", device_name);
+    LOG_INF("MAC: %02X:%02X:%02X:%02X:%02X:%02X",
+            addr.a.val[5], addr.a.val[4], addr.a.val[3],
+            addr.a.val[2], addr.a.val[1], addr.a.val[0]);
+}
+
+/* ============================================================
+ * SIAPKAN ADVERTISING DATA (dinamis setelah nama diketahui)
+ * ============================================================ */
+static void prepare_adv_data(void)
+{
+    /* Flags */
+    static uint8_t flags = BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR;
+    ad_data[0].type     = BT_DATA_FLAGS;
+    ad_data[0].data_len = 1;
+    ad_data[0].data     = &flags;
+
+    /* Nama device (dinamis) */
+    ad_data[1].type     = BT_DATA_NAME_COMPLETE;
+    ad_data[1].data_len = strlen(device_name);
+    ad_data[1].data     = (const uint8_t *)device_name;
+}
+
+/* ============================================================
+ * BLE CONNECTION CALLBACKS
+ * ============================================================ */
+static void connected(struct bt_conn *conn, uint8_t err)
+{
+    if (err) {
+        LOG_ERR("Connect gagal (err %u)", err);
+        return;
+    }
+    current_conn = bt_conn_ref(conn);
+    LOG_INF("Connected! Device: %s", device_name);
+
+    k_work_cancel_delayable(&adv_timeout_work);
+
+    /* Connection interval panjang untuk hemat baterai */
+    struct bt_le_conn_param param = {
+        .interval_min = 0x0190, /* 500ms */
+        .interval_max = 0x0320, /* 1000ms */
+        .latency = 4,
+        .timeout = 400,
+    };
+    bt_conn_le_param_update(conn, &param);
+
+    reset_idle_timer();
+}
+
+static void disconnected(struct bt_conn *conn, uint8_t reason)
+{
+    LOG_INF("Disconnected (reason 0x%02x)", reason);
+
+    if (current_conn) {
+        bt_conn_unref(current_conn);
+        current_conn = NULL;
+    }
+    notify_enabled = false;
+    k_work_cancel_delayable(&idle_work);
+
+    /* Advertising ulang dengan timeout */
+    struct bt_le_adv_param param = {
+        .id = BT_ID_DEFAULT,
+        .sid = 0,
+        .secondary_max_skip = 0,
+        .options = BT_LE_ADV_OPT_CONNECTABLE,
+        .interval_min = BT_GAP_ADV_FAST_INT_MIN_2,
+        .interval_max = BT_GAP_ADV_FAST_INT_MAX_2,
+        .peer = NULL,
+    };
+
+    int ret = bt_le_adv_start(&param, ad_data, ARRAY_SIZE(ad_data),
+                               sd_data, ARRAY_SIZE(sd_data));
+    if (ret == 0) {
+        LOG_INF("Advertising ulang... (timeout %ds)", ADV_TIMEOUT_SEC);
+        k_work_schedule(&adv_timeout_work, K_SECONDS(ADV_TIMEOUT_SEC));
+    }
+}
+
+BT_CONN_CB_DEFINE(conn_callbacks) = {
+    .connected    = connected,
+    .disconnected = disconnected,
+};
+
+/* ============================================================
+ * MAIN
+ * ============================================================ */
 int main(void)
 {
-        return 0;
+    int err;
+
+    LOG_INF("=============================");
+    LOG_INF("  BLE Button Remote - Boot   ");
+    LOG_INF("=============================");
+
+    /* Init tombol */
+    err = init_buttons();
+    if (err) {
+        LOG_ERR("Gagal init tombol!");
+        return err;
+    }
+
+    /* Init work items */
+    k_work_init_delayable(&idle_work, idle_timeout_handler);
+    k_work_init_delayable(&adv_timeout_work, adv_timeout_handler);
+
+    /* Init Bluetooth */
+    err = bt_enable(NULL);
+    if (err) {
+        LOG_ERR("bt_enable gagal (err %d)", err);
+        return err;
+    }
+    LOG_INF("Bluetooth active");
+
+    /* Set nama unik dari MAC address */
+    set_unique_device_name();
+
+    /* Siapkan advertising data dengan nama yang sudah diketahui */
+    prepare_adv_data();
+
+    /* Mulai advertising */
+    struct bt_le_adv_param adv_param = {
+        .id = BT_ID_DEFAULT,
+        .sid = 0,
+        .secondary_max_skip = 0,
+        .options = BT_LE_ADV_OPT_CONNECTABLE,
+        .interval_min = BT_GAP_ADV_FAST_INT_MIN_2,
+        .interval_max = BT_GAP_ADV_FAST_INT_MAX_2,
+        .peer = NULL,
+    };
+
+    err = bt_le_adv_start(&adv_param, ad_data, ARRAY_SIZE(ad_data),
+                           sd_data, ARRAY_SIZE(sd_data));
+    if (err) {
+        LOG_ERR("Advertising gagal (err %d)", err);
+        return err;
+    }
+
+    LOG_INF("Advertising... nama: \"%s\"", device_name);
+    LOG_INF("Auto sleep in %ds if not connected", ADV_TIMEOUT_SEC);
+
+    /* Jadwalkan adv timeout */
+    k_work_schedule(&adv_timeout_work, K_SECONDS(ADV_TIMEOUT_SEC));
+
+    /* Loop utama - CPU idle, semua event via interrupt */
+    while (1) {
+        k_sleep(K_FOREVER);
+    }
+
+    return 0;
 }
