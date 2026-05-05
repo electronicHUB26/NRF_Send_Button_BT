@@ -164,7 +164,7 @@ Press the button on the XIAO nRF52840. You will see the data notification appear
 
 | Parameter | Value |
 |---|---|
-| **Device Name** | `NRF_SEND_BTN` |
+| **Device Name** | `SRS_XXXX` |
 | **Role** | Peripheral (advertiser) |
 | **Service** | Custom / Nordic UART Service (NUS) |
 | **Data on Button Press** | `0x01` (or custom payload) |
