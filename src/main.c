@@ -27,7 +27,14 @@ LOG_MODULE_REGISTER(ble_btn, LOG_LEVEL_INF);
  * ============================================================ */
 #define IDLE_TIMEOUT_SEC    300  /* System Off setelah 5 menit idle */
 #define ADV_TIMEOUT_SEC      30  /* Stop advertising jika tidak ada yang connect */
-#define DEBOUNCE_MS          50  /* Debounce tombol */
+#define DEBOUNCE_MS          80  /* Debounce tombol */
+
+/* ============================================================
+ * BUTTON LAST PRESS TIME - untuk debounce (tidak menggunakan k_timer karena lebih simpel dengan timestamp)
+ * ============================================================ */
+static int64_t btn1_last_press = 0;
+static int64_t btn2_last_press = 0;
+static int64_t btn3_last_press = 0;
 
 /* ============================================================
  * BLE UUID
@@ -215,19 +222,23 @@ static void adv_timeout_handler(struct k_work *work)
  * ============================================================ */
 static int64_t last_press_time = 0;
 
-static bool debounce_check(void)
+static bool debounce_check_btn(int64_t *last_time)
 {
     int64_t now = k_uptime_get();
-    if ((now - last_press_time) < DEBOUNCE_MS) {
+    if ((now - *last_time) < DEBOUNCE_MS) {
         return false;
     }
-    last_press_time = now;
+    *last_time = now;
     return true;
 }
 
 static void btn1_handler(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
 {
-    if (!debounce_check()) return;
+    if (!debounce_check_btn(&btn1_last_press)) return;
+
+    /* Verifikasi state pin - pastikan tombol benar-benar ditekan */
+    if (gpio_pin_get_dt(&btn1) != 1) return;
+
     LOG_INF("Tombol 1 ditekan");
     reset_idle_timer();
     send_button_notify(0x01);
@@ -235,7 +246,10 @@ static void btn1_handler(const struct device *dev, struct gpio_callback *cb, uin
 
 static void btn2_handler(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
 {
-    if (!debounce_check()) return;
+    if (!debounce_check_btn(&btn2_last_press)) return;
+
+    if (gpio_pin_get_dt(&btn2) != 1) return;
+
     LOG_INF("Tombol 2 ditekan");
     reset_idle_timer();
     send_button_notify(0x02);
@@ -243,7 +257,10 @@ static void btn2_handler(const struct device *dev, struct gpio_callback *cb, uin
 
 static void btn3_handler(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
 {
-    if (!debounce_check()) return;
+    if (!debounce_check_btn(&btn3_last_press)) return;
+
+    if (gpio_pin_get_dt(&btn3) != 1) return;
+
     LOG_INF("Tombol 3 ditekan");
     reset_idle_timer();
     send_button_notify(0x03);
