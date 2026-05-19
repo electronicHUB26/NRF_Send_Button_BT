@@ -26,7 +26,7 @@ LOG_MODULE_REGISTER(ble_btn, LOG_LEVEL_INF);
  * KONFIGURASI
  * ============================================================ */
 #define IDLE_TIMEOUT_SEC    300  /* System Off setelah 5 menit idle */
-#define ADV_TIMEOUT_SEC      30  /* Stop advertising jika tidak ada yang connect */
+#define ADV_TIMEOUT_SEC      120  /* Stop advertising jika tidak ada yang connect */
 #define DEBOUNCE_MS          80  /* Debounce tombol */
 
 /* ============================================================
@@ -353,7 +353,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
         .interval_min = 0x0190, /* 500ms */
         .interval_max = 0x0320, /* 1000ms */
         .latency = 4,
-        .timeout = 400,
+        .timeout = 1000,
     };
     bt_conn_le_param_update(conn, &param);
 
@@ -371,6 +371,8 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
     notify_enabled = false;
     k_work_cancel_delayable(&idle_work);
 
+    k_sleep(K_MSEC(500)); // Beri waktu sebelum mulai advertising ulang
+
     /* Advertising ulang dengan timeout */
     struct bt_le_adv_param param = {
         .id = BT_ID_DEFAULT,
@@ -385,7 +387,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
     int ret = bt_le_adv_start(&param, ad_data, ARRAY_SIZE(ad_data),
                                sd_data, ARRAY_SIZE(sd_data));
     if (ret == 0) {
-        LOG_INF("Advertising ulang... (timeout %ds)", ADV_TIMEOUT_SEC);
+        LOG_INF("Re-advertising... (timeout %ds)", ADV_TIMEOUT_SEC);
         k_work_schedule(&adv_timeout_work, K_SECONDS(ADV_TIMEOUT_SEC));
     }
 }
