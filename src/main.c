@@ -350,10 +350,10 @@ static void connected(struct bt_conn *conn, uint8_t err)
 
     /* Connection interval panjang untuk hemat baterai */
     struct bt_le_conn_param param = {
-        .interval_min = 0x0190, /* 500ms */
-        .interval_max = 0x0320, /* 1000ms */
-        .latency = 4,
-        .timeout = 1000,
+        .interval_min = 0x00A0, /* 200ms */
+        .interval_max = 0x01F4, /* 500ms */
+        .latency = 2, // 2 connection events boleh dilewati
+        .timeout = 1000, // 10 detik timeout (untuk deteksi disconnect lebih cepat)
     };
     bt_conn_le_param_update(conn, &param);
 
