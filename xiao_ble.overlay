@@ -35,3 +35,12 @@
         sw2 = &sw2;
     };
 };
+
+/ {
+    aliases {
+        led0 = &led0;  /* pastikan ini ada */
+        sw0 = &sw0;
+        sw1 = &sw1;
+        sw2 = &sw2;
+    };
+};
